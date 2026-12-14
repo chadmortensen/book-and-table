@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { refreshInstagram } from '../scripts/refresh-instagram.mjs'
+import { describeFailure, refreshInstagram } from '../scripts/refresh-instagram.mjs'
 
 const token = 'test-credential-never-published'
 const items = [
@@ -63,5 +63,18 @@ test('keeps a video without an available thumbnail in the latest feed', async ()
     const feed = JSON.parse(await readFile(join(output, 'feed.json'), 'utf8'))
     assert.equal(feed.posts[0].image, null)
     assert.equal(feed.posts[0].permalink, items[1].permalink)
+  } finally { await rm(output, { recursive: true, force: true }) }
+})
+
+test('explains failures without leaking response details', async () => {
+  const output = await mkdtemp(join(tmpdir(), 'instagram-test-'))
+  try {
+    const expired = async () => new Response(`{"error":{"message":"${token}"}}`, { status: 400 })
+    const error = await refreshInstagram({ token, output, fetcher: expired }).catch(e => e)
+    assert.match(describeFailure(error), /HTTP 400.*INSTAGRAM_ACCESS_TOKEN/)
+    assert.equal(error.retryable, false, 'a rejected token is not retried')
+    const outage = await refreshInstagram({ token, output, fetcher: async () => new Response('', { status: 503 }) }).catch(e => e)
+    assert.equal(outage.retryable, true)
+    assert.equal(describeFailure(Object.assign(new Error(`fetch failed ${token}`), { name: 'TypeError' })).includes(token), false)
   } finally { await rm(output, { recursive: true, force: true }) }
 })
